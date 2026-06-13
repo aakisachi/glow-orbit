@@ -1,3 +1,6 @@
 .swiftpm/
 .DS_Store
 *.xcodeproj
+
+# Local Netlify folder
+.netlify

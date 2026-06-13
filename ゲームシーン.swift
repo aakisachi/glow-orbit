@@ -39,9 +39,11 @@ final class GameScene: SKScene {
     }
 
     // MARK: - 軌道上のアイテム
+    private enum ItemKind { case spike, gem, shield }
     private final class Item {
         let node: SKNode
-        let isSpike: Bool
+        let kind: ItemKind
+        var isSpike: Bool { kind == .spike }
         let lane: Int
         let angle: CGFloat
         let bornAt: TimeInterval
@@ -49,9 +51,9 @@ final class GameScene: SKScene {
         var fading = false
         var finished = false
 
-        init(node: SKNode, isSpike: Bool, lane: Int, angle: CGFloat, bornAt: TimeInterval, lifetime: TimeInterval) {
+        init(node: SKNode, kind: ItemKind, lane: Int, angle: CGFloat, bornAt: TimeInterval, lifetime: TimeInterval) {
             self.node = node
-            self.isSpike = isSpike
+            self.kind = kind
             self.lane = lane
             self.angle = angle
             self.bornAt = bornAt
@@ -59,6 +61,12 @@ final class GameScene: SKScene {
         }
     }
     private var items: [Item] = []
+
+    // MARK: - シールド（取ると1回だけトゲを防ぐ）
+    private var hasShield = false
+    private var invulnUntil: TimeInterval = 0 // 防御直後の無敵猶予
+    private var shieldRing: SKNode!
+    private let shieldColor = UIColor(red: 0.78, green: 0.48, blue: 1, alpha: 1)
 
     // MARK: - ハプティクス（振動）
     private let tapHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -296,6 +304,26 @@ final class GameScene: SKScene {
         node.addChild(chevron)
         dirIndicator = chevron
 
+        // シールド所持中にオーブを囲む回転リング＋光点
+        let sRing = SKShapeNode(circleOfRadius: 25)
+        sRing.fillColor = .clear
+        sRing.strokeColor = shieldColor.withAlphaComponent(0.9)
+        sRing.lineWidth = 3
+        sRing.glowWidth = 3
+        sRing.zPosition = 9
+        sRing.isHidden = true
+        for i in 0..<3 {
+            let dot = SKSpriteNode(texture: Visual.radialGlow(diameter: 32, color: UIColor(red: 0.87, green: 0.72, blue: 1, alpha: 1)))
+            dot.size = CGSize(width: 12, height: 12)
+            dot.blendMode = .add
+            let a = CGFloat(i) / 3 * 2 * .pi
+            dot.position = CGPoint(x: cos(a) * 25, y: sin(a) * 25)
+            sRing.addChild(dot)
+        }
+        sRing.run(.repeatForever(.rotate(byAngle: 2 * .pi, duration: 2)))
+        node.addChild(sRing)
+        shieldRing = sRing
+
         world.addChild(node)
         player = node
     }
@@ -360,6 +388,9 @@ final class GameScene: SKScene {
         syncRings(animated: false)
         lane = 1
         laneDir = -1
+        hasShield = false
+        invulnUntil = 0
+        shieldRing.isHidden = true
         player.isHidden = false
         trail.particleBirthRate = 110
         phase = .playing
@@ -413,6 +444,9 @@ final class GameScene: SKScene {
             dirIndicator.zRotation = laneDir == 1 ? angle : angle + .pi
         }
 
+        // シールド所持中（または防御直後の猶予中）はリングを表示
+        shieldRing.isHidden = !(phase != .title && (hasShield || now < invulnUntil))
+
         if phase == .playing {
             checkCollisions()
         }
@@ -425,7 +459,12 @@ final class GameScene: SKScene {
         for _ in 0..<6 {
             let candAngle = normalized(angle + .random(in: (0.5 * .pi)...(1.6 * .pi)))
             let candLane = Int.random(in: 0..<laneCount)
-            let isSpike = Double.random(in: 0...1) < spikeProb
+            // 種別を決める：トゲ / シールド（未所持時のみ稀に） / ジェム
+            let kind: ItemKind
+            if Double.random(in: 0...1) < spikeProb { kind = .spike }
+            else if !hasShield && Double.random(in: 0...1) < 0.16 { kind = .shield }
+            else { kind = .gem }
+            let isSpike = kind == .spike
 
             var blocked = false
             var spikeLanes: Set<Int> = isSpike ? [candLane] : []
@@ -439,14 +478,19 @@ final class GameScene: SKScene {
             if isSpike && spikeLanes.count >= laneCount { blocked = true }
             if blocked { continue }
 
-            spawn(isSpike: isSpike, lane: candLane, at: candAngle)
+            spawn(kind: kind, lane: candLane, at: candAngle)
             return
         }
     }
 
-    private func spawn(isSpike: Bool, lane: Int, at itemAngle: CGFloat) {
+    private func spawn(kind: ItemKind, lane: Int, at itemAngle: CGFloat) {
         let r = laneRadii[min(lane, laneRadii.count - 1)]
-        let node = isSpike ? makeSpikeNode() : makeGemNode()
+        let node: SKNode
+        switch kind {
+        case .spike: node = makeSpikeNode()
+        case .gem: node = makeGemNode()
+        case .shield: node = makeShieldNode()
+        }
         node.position = orbitPoint(itemAngle, r)
         node.zPosition = 5
         node.alpha = 0
@@ -458,12 +502,41 @@ final class GameScene: SKScene {
         ]))
         items.append(Item(
             node: node,
-            isSpike: isSpike,
+            kind: kind,
             lane: lane,
             angle: itemAngle,
             bornAt: now,
-            lifetime: isSpike ? 7.0 : 9.0
+            lifetime: kind == .spike ? 7.0 : 9.0
         ))
+    }
+
+    private func makeShieldNode() -> SKNode {
+        let node = SKNode()
+        let glow = SKSpriteNode(texture: Visual.radialGlow(diameter: 64, color: shieldColor))
+        glow.size = CGSize(width: 44, height: 44)
+        glow.blendMode = .add
+        glow.alpha = 0.6
+        node.addChild(glow)
+
+        let ring = SKShapeNode(circleOfRadius: 11)
+        ring.fillColor = .clear
+        ring.strokeColor = UIColor(red: 0.87, green: 0.72, blue: 1, alpha: 1)
+        ring.lineWidth = 2.5
+        ring.glowWidth = 2
+        node.addChild(ring)
+
+        let core = SKSpriteNode(texture: Visual.radialGlow(diameter: 32, color: .white))
+        core.size = CGSize(width: 8, height: 8)
+        core.blendMode = .add
+        node.addChild(core)
+
+        let pulse = SKAction.sequence([
+            .scale(to: 1.12, duration: 0.5),
+            .scale(to: 0.92, duration: 0.5),
+        ])
+        pulse.timingMode = .easeInEaseOut
+        node.run(.repeatForever(pulse))
+        return node
     }
 
     private func makeSpikeNode() -> SKNode {
@@ -517,13 +590,55 @@ final class GameScene: SKScene {
             let dist = sqrt(dx * dx + dy * dy)
             if item.isSpike {
                 if dist < 20 {
-                    die(at: playerPos)
-                    return
+                    if hasShield || now < invulnUntil {
+                        blockSpike(item)
+                    } else {
+                        die(at: playerPos)
+                        return
+                    }
                 }
+            } else if item.kind == .shield {
+                if dist < 26 { collectShield(item) }
             } else if dist < 26 {
                 collectGem(item)
             }
         }
+    }
+
+    private func collectShield(_ item: Item) {
+        item.finished = true
+        let pos = item.node.position
+        item.node.removeFromParent()
+        hasShield = true
+        gemHaptic.impactOccurred()
+        burst(at: pos, color: shieldColor, count: 26, speed: 150, life: 0.55)
+        floatLabel("SHIELD!", at: pos, color: UIColor(red: 0.85, green: 0.7, blue: 1, alpha: 1), size: 17)
+    }
+
+    private func blockSpike(_ item: Item) {
+        item.finished = true
+        let pos = item.node.position
+        item.node.removeFromParent()
+        hasShield = false
+        invulnUntil = now + 0.6 // 連続死を防ぐ短い猶予
+        gemHaptic.impactOccurred()
+        burst(at: pos, color: shieldColor, count: 44, speed: 220, life: 0.6)
+        shake(9)
+        floatLabel("BLOCK!", at: player.position, color: UIColor(red: 0.85, green: 0.7, blue: 1, alpha: 1), size: 24)
+    }
+
+    private func floatLabel(_ text: String, at pos: CGPoint, color: UIColor, size: CGFloat) {
+        let label = SKLabelNode(fontNamed: "HelveticaNeue-Bold")
+        label.text = text
+        label.fontSize = size
+        label.fontColor = color
+        label.position = pos
+        label.zPosition = 20
+        world.addChild(label)
+        label.run(.sequence([
+            .group([.moveBy(x: 0, y: 36, duration: 0.7), .fadeOut(withDuration: 0.7)]),
+            .removeFromParent(),
+        ]))
     }
 
     private func collectGem(_ item: Item) {

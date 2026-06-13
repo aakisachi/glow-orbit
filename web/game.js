@@ -73,6 +73,11 @@
   let shakeAmt = 0;
   let flashAmt = 0;
 
+  // シールド（取ると1回だけトゲを防ぐ）
+  let hasShield = false;
+  let invuln = 0;       // 防御直後の無敵猶予（秒）
+  let shieldSpin = 0;   // オーブを囲む輪の回転
+
   const items = [];     // {angle, lane, isSpike, bornAt, lifetime, scale, dead, fading}
   const particles = []; // {x, y, vx, vy, life, maxLife, color, size}
   const floaters = [];  // {x, y, text, color, born, dur, dy}
@@ -131,6 +136,8 @@
     lane = 1;
     laneDir = -1;
     currentR = laneRadii[lane];
+    hasShield = false;
+    invuln = 0;
     phase = "playing";
     haptic(8);
     syncUI();
@@ -162,7 +169,12 @@
     for (let attempt = 0; attempt < 6; attempt++) {
       const candAngle = norm(angle + (0.5 + Math.random() * 1.1) * Math.PI);
       const candLane = (Math.random() * laneCount) | 0;
-      const isSpike = Math.random() < spikeProb;
+      // 種別を決める：トゲ / シールド（未所持時のみ稀に） / ジェム
+      let kind;
+      if (Math.random() < spikeProb) kind = "spike";
+      else if (!hasShield && Math.random() < 0.16) kind = "shield";
+      else kind = "gem";
+      const isSpike = kind === "spike";
       let blocked = false;
       const spikeLanes = new Set(isSpike ? [candLane] : []);
       for (const it of items) {
@@ -174,7 +186,7 @@
       if (isSpike && spikeLanes.size >= laneCount) blocked = true;
       if (blocked) continue;
       items.push({
-        angle: candAngle, lane: candLane, isSpike,
+        angle: candAngle, lane: candLane, isSpike, kind,
         bornAt: nowT, lifetime: isSpike ? 7.0 : 9.0,
         scale: 0.2, spin: Math.random() * TAU, dead: false, fading: false,
       });
@@ -264,6 +276,8 @@
     for (let i = floaters.length - 1; i >= 0; i--) if (nowT - floaters[i].born > floaters[i].dur) floaters.splice(i, 1);
     for (let i = ripples.length - 1; i >= 0; i--) if (nowT - ripples[i].born > ripples[i].dur) ripples.splice(i, 1);
 
+    if (invuln > 0) invuln = Math.max(0, invuln - dt);
+    shieldSpin += dt * 3;
     shakeAmt *= Math.pow(0.0001, dt);
     if (shakeAmt < 0.3) shakeAmt = 0;
     flashAmt = Math.max(0, flashAmt - dt * 1.6);
@@ -280,11 +294,40 @@
       const dy = orbitY(it.angle, r) - py;
       const dist = Math.hypot(dx, dy);
       if (it.isSpike) {
-        if (dist < 20) { startDeath(); return; }
+        if (dist < 20) {
+          if (hasShield || invuln > 0) { blockSpike(it); }
+          else { startDeath(); return; }
+        }
+      } else if (it.kind === "shield") {
+        if (dist < 26) collectShield(it);
       } else if (dist < 26) {
         collectGem(it);
       }
     }
+  }
+
+  function collectShield(it) {
+    it.dead = true;
+    const r = laneRadii[Math.min(it.lane, laneRadii.length - 1)];
+    const x = orbitX(it.angle, r), y = orbitY(it.angle, r);
+    hasShield = true;
+    haptic(15);
+    burst(x, y, "199,123,255", 26, 150, 0.55);
+    floaters.push({ x, y, text: "SHIELD!", color: "210,170,255", born: nowT, dur: 0.8, dy: -34 });
+    syncUI();
+  }
+
+  function blockSpike(it) {
+    it.dead = true;
+    const r = laneRadii[Math.min(it.lane, laneRadii.length - 1)];
+    const x = orbitX(it.angle, r), y = orbitY(it.angle, r);
+    hasShield = false;
+    invuln = 0.6; // 連続死を防ぐ短い猶予
+    haptic([10, 30]);
+    burst(x, y, "199,123,255", 44, 220, 0.6);
+    shakeAmt = 9;
+    floaters.push({ x: orbitX(angle, currentR), y: orbitY(angle, currentR), text: "BLOCK!", color: "210,170,255", born: nowT, dur: 0.7, dy: -30, big: true });
+    syncUI();
   }
 
   function collectGem(it) {
@@ -360,6 +403,12 @@
       if (it.isSpike) {
         drawGlow(x, y, 22 * it.scale, "255,38,89", 0.55);
         drawSpike(x, y, 14 * it.scale, it.spin);
+      } else if (it.kind === "shield") {
+        drawGlow(x, y, 22 * it.scale, "199,123,255", 0.6);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "rgba(222,184,255,0.95)";
+        ctx.beginPath(); ctx.arc(x, y, 11 * it.scale, 0, TAU); ctx.stroke();
+        drawGlow(x, y, 4 * it.scale, "255,255,255", 1);
       } else {
         drawGlow(x, y, 19 * it.scale, "255,210,74", 1);
         drawGlow(x, y, 6 * it.scale, "255,255,255", 1);
@@ -382,6 +431,18 @@
       ctx.globalAlpha = 1;
       drawGlow(px, py, 32, "60,242,255", 1);
       drawGlow(px, py, 11, "255,255,255", 1);
+
+      // シールド所持中：オーブを囲む回転リング＋光点
+      if (hasShield || invuln > 0) {
+        const pulse = 0.55 + 0.25 * Math.sin(nowT * 6);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = `rgba(199,123,255,${pulse})`;
+        ctx.beginPath(); ctx.arc(px, py, 25, 0, TAU); ctx.stroke();
+        for (let i = 0; i < 3; i++) {
+          const a = shieldSpin + i * (TAU / 3);
+          drawGlow(px + Math.cos(a) * 25, py + Math.sin(a) * 25, 7, "222,184,255", 1);
+        }
+      }
 
       // 次のジャンプ方向の矢印
       if (phase === "playing" && laneCount >= 3) {
