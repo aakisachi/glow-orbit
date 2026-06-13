@@ -15,6 +15,8 @@ let package = Package(
             bundleIdentifier: "com.aakisachi.glow-orbit",
             displayVersion: "1.0",
             bundleVersion: "1",
+            appIcon: .asset("AppIcon"),
+            accentColor: .presetColor(.purple),
             supportedDeviceFamilies: [
                 .pad,
                 .phone
