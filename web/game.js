@@ -231,7 +231,9 @@
     } else if (phase === "playing") {
       elapsed += dt;
       const speed = Math.min(3.4, 1.6 + elapsed * 0.03);
-      angle += dt * speed;
+      // どの軌道でも見た目の速さ（線速度）を一定にする：角速度を半径で補正
+      const refR = laneRadii[laneRadii.length - 1];
+      angle += dt * speed * (refR / Math.max(currentR, 1));
 
       if (laneCount < MAX_LANES && laneCount - 2 < LANE_ADD_TIMES.length && elapsed > LANE_ADD_TIMES[laneCount - 2]) {
         addLane();

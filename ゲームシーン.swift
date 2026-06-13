@@ -412,7 +412,9 @@ final class GameScene: SKScene {
         case .playing:
             elapsed += dt
             let speed = min(3.4, 1.6 + elapsed * 0.03)
-            angle += dt * speed
+            // どの軌道でも見た目の速さ（線速度）を一定にする：角速度を半径で補正
+            let refR = laneRadii.last ?? currentR
+            angle += dt * speed * (refR / max(currentR, 1))
 
             if laneCount < maxLanes && laneCount - 2 < laneAddTimes.count && elapsed > laneAddTimes[laneCount - 2] {
                 addLane()
